@@ -1,0 +1,441 @@
+# Quizzes with Me — Template (React + Vercel serverless)
+
+> **This single-file repo template contains all source files and a README** so you can copy them into a GitHub repo and deploy to Vercel. The frontend is a React single-page app (create‑react‑app / Vite style). The serverless functions (Vercel `api/`) handle PDF extraction and question-generation using OpenAI and store results via a Google Apps Script webhook (Google Sheet).
+
+---
+
+## Included files (paste into a repo with same structure)
+
+```
+package.json
+README.md
+src/main.jsx
+src/App.jsx
+src/components/QuizEditor.jsx
+src/components/QuizPlayer.jsx
+src/styles.css
+api/extract.js          # Vercel Serverless: parse PDF + call OpenAI
+api/generate-questions.js# Vercel Serverless: call OpenAI to generate Qs
+api/submit-result.js    # Vercel Serverless: forward result to Google Apps Script
+```
+
+---
+
+## README — Quick setup (paste into repo root)
+
+```markdown
+# Quizzes with Me (Template)
+
+## Overview
+This template creates a small quiz website where a teacher can:
+- Upload a PDF to auto-generate multiple-choice questions (serverless function uses OpenAI)
+- Manually create quizzes via the editor
+- Publish quizzes for students
+- Students take quizzes and results are saved to a Google Sheet (via Apps Script webhook)
+
+## Prerequisites
+1. GitHub account
+2. Vercel account (linked to GitHub)
+3. OpenAI API key (for PDF → questions)
+4. A Google account with a Google Sheet and a Google Apps Script web app endpoint (to receive results)
+
+## Steps
+1. Create a new GitHub repo and push these files.
+2. On Vercel: New Project → import repo → set Environment Variables:
+   - OPENAI_API_KEY = <your_openai_key>
+   - GAS_WEBHOOK_URL = <your_apps_script_webhook_url>
+3. Deploy.
+4. Create a Google Sheet and a Google Apps Script to accept POST requests and append rows (see `apps-script-example` in README below).
+5. Visit the site, go to "Upload PDF" or "Create Quiz".
+
+## Google Apps Script webhook (simple)
+Create a new script in Google Apps Script and use this code:
+
+```javascript
+function doPost(e){
+  const sheet = SpreadsheetApp.openById('YOUR_SHEET_ID').getSheetByName('Sheet1');
+  const data = JSON.parse(e.postData.contents);
+  sheet.appendRow([new Date(), data.quizTitle, data.studentName, data.score, JSON.stringify(data.answers)]);
+  return ContentService.createTextOutput(JSON.stringify({status:'ok'})).setMimeType(ContentService.MimeType.JSON);
+}
+```
+
+Deploy as Web App: "Anyone, even anonymous" (or "Anyone" with your G Suite setting). Copy the Web App URL and set as GAS_WEBHOOK_URL.
+
+## Notes
+- The provided serverless functions use `pdf-parse` to extract text on the server. If you prefer client-side parsing, swap that logic.
+- OpenAI calls are example prompts — adjust the prompt for KET Grammar style.
+- For production, secure your Apps Script endpoint (require simple token), and protect OpenAI key.
+
+```
+```
+
+---
+
+## package.json
+
+```json
+{
+  "name": "quizzes-with-me",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "vite preview"
+  },
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "pdf-parse": "^1.1.1",
+    "axios": "^1.4.0"
+  },
+  "devDependencies": {
+    "vite": "^5.0.0"
+  }
+}
+```
+
+---
+
+## src/main.jsx
+
+```jsx
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import App from './App'
+import './styles.css'
+
+createRoot(document.getElementById('root')).render(<App />)
+```
+
+---
+
+## src/App.jsx
+
+```jsx
+import React, {useState, useEffect} from 'react'
+import QuizEditor from './components/QuizEditor'
+import QuizPlayer from './components/QuizPlayer'
+
+export default function App(){
+  const [mode, setMode] = useState('home')
+  const [currentQuiz, setCurrentQuiz] = useState(null)
+
+  return (
+    <div className="container">
+      <header>
+        <h1>Quizzes with Me</h1>
+        <p className="subtitle">Grammar for KET — Teacher dashboard</p>
+        <nav>
+          <button onClick={()=>setMode('home')}>Home</button>
+          <button onClick={()=>setMode('editor')}>Create Quiz</button>
+          <button onClick={()=>setMode('upload')}>Upload PDF</button>
+          <button onClick={()=>setMode('play')}>Preview / Student</button>
+        </nav>
+      </header>
+
+      <main>
+        {mode === 'home' && (
+          <section>
+            <h2>Welcome, Teacher</h2>
+            <p>Choose how to add quizzes: upload a PDF to auto-extract questions or create one manually.</p>
+          </section>
+        )}
+
+        {mode === 'editor' && (
+          <QuizEditor onPublish={(q)=>{ setCurrentQuiz(q); setMode('play') }} />
+        )}
+
+        {mode === 'upload' && (
+          <section>
+            <h2>Upload PDF (auto-extract)</h2>
+            <p>Choose a PDF file and press "Extract". The server will extract text and call the question-generator.</p>
+            <PdfUploader onQuizReady={(q)=>{ setCurrentQuiz(q); setMode('play') }} />
+          </section>
+        )}
+
+        {mode === 'play' && currentQuiz && (
+          <QuizPlayer quiz={currentQuiz} />
+        )}
+
+        {mode === 'play' && !currentQuiz && (
+          <p>No quiz selected. Create or upload one first.</p>
+        )}
+      </main>
+
+      <footer>
+        <small>© Quizzes with Me</small>
+      </footer>
+    </div>
+  )
+}
+
+function PdfUploader({onQuizReady}){
+  const [file, setFile] = useState(null)
+  const [status, setStatus] = useState('')
+
+  async function handleExtract(){
+    if(!file) return alert('Choose a PDF first')
+    setStatus('Uploading...')
+    const fd = new FormData();
+    fd.append('file', file)
+    const res = await fetch('/api/extract', {method:'POST', body: fd})
+    const data = await res.json()
+    if(data.ok){
+      setStatus('Quiz ready — opening editor...')
+      onQuizReady(data.quiz)
+    } else {
+      setStatus('Error: '+(data.error||'unknown'))
+    }
+  }
+
+  return (
+    <div>
+      <input type="file" accept="application/pdf" onChange={e=>setFile(e.target.files[0])} />
+      <button onClick={handleExtract}>Extract</button>
+      <div>{status}</div>
+    </div>
+  )
+}
+```
+
+---
+
+## src/components/QuizEditor.jsx
+
+```jsx
+import React, {useState} from 'react'
+
+export default function QuizEditor({onPublish, initial}){
+  const [title, setTitle] = useState(initial?.title||'New Quiz')
+  const [items, setItems] = useState(initial?.items||[])
+
+  function addItem(){
+    setItems([...items, {q:'', choices:['','','',''], answer:0}])
+  }
+  function updateItem(i, newItem){
+    const copy = [...items]; copy[i]=newItem; setItems(copy)
+  }
+  function publish(){
+    onPublish({title, items})
+  }
+
+  return (
+    <div>
+      <h3>Create / Edit Quiz</h3>
+      <label>Title <input value={title} onChange={e=>setTitle(e.target.value)} /></label>
+      <div className="editor-list">
+        {items.map((it,idx)=> (
+          <div key={idx} className="editor-item">
+            <textarea value={it.q} onChange={e=> updateItem(idx, {...it, q:e.target.value})} placeholder="Question text" />
+            {it.choices.map((c,ci)=> (
+              <div key={ci}>
+                <input value={c} onChange={e=>{ const copy=[...it.choices]; copy[ci]=e.target.value; updateItem(idx, {...it, choices:copy}) }} />
+                <label>
+                  <input type="radio" name={'ans'+idx} checked={it.answer===ci} onChange={()=>updateItem(idx, {...it, answer:ci})} /> Correct
+                </label>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      <button onClick={addItem}>Add question</button>
+      <button onClick={publish}>Publish quiz</button>
+    </div>
+  )
+}
+```
+
+---
+
+## src/components/QuizPlayer.jsx
+
+```jsx
+import React, {useState} from 'react'
+
+export default function QuizPlayer({quiz}){
+  const [answers, setAnswers] = useState(Array(quiz.items.length).fill(null))
+  const [name, setName] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const [score, setScore] = useState(null)
+
+  function choose(i, choice){
+    const copy = [...answers]; copy[i]=choice; setAnswers(copy)
+  }
+
+  async function submit(){
+    if(!name) return alert('Please enter your name')
+    let s=0
+    for(let i=0;i<quiz.items.length;i++){ if(answers[i]===quiz.items[i].answer) s++ }
+    setScore(s)
+    setSubmitted(true)
+    // send to serverless to save
+    await fetch('/api/submit-result', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({quizTitle:quiz.title, studentName:name, score:s, answers})
+    })
+  }
+
+  if(submitted) return (
+    <div>
+      <h3>Thank you, {name}</h3>
+      <p>Your score: {score} / {quiz.items.length}</p>
+    </div>
+  )
+
+  return (
+    <div>
+      <h2>{quiz.title}</h2>
+      <label>Your name: <input value={name} onChange={e=>setName(e.target.value)} /></label>
+      {quiz.items.map((it, idx)=> (
+        <div key={idx} className="q-block">
+          <p>{idx+1}. {it.q}</p>
+          {it.choices.map((c,ci)=> (
+            <div key={ci}>
+              <label>
+                <input type="radio" name={'q'+idx} checked={answers[idx]===ci} onChange={()=>choose(idx,ci)} /> {String.fromCharCode(65+ci)}. {c}
+              </label>
+            </div>
+          ))}
+        </div>
+      ))}
+      <button onClick={submit}>Submit</button>
+    </div>
+  )
+}
+```
+
+---
+
+## src/styles.css
+
+```css
+body{font-family:Inter, system-ui, Arial; padding:20px}
+.container{max-width:900px;margin:0 auto}
+header{display:flex;flex-direction:column;gap:6px}
+nav button{margin-right:8px}
+.editor-item{border:1px solid #eee;padding:10px;margin:8px 0}
+.q-block{border-bottom:1px dashed #ddd;padding:8px 0}
+```
+
+---
+
+## api/extract.js (Vercel Serverless)
+
+```javascript
+// NOTE: This function runs on the server (Vercel). It receives a PDF file upload, extracts text using pdf-parse, then calls our question generator endpoint.
+
+const pdf = require('pdf-parse')
+const FormData = require('form-data')
+const fetch = require('node-fetch')
+
+module.exports = async (req, res) =>{
+  if(req.method !== 'POST') return res.status(405).json({error:'Method not allowed'})
+  try{
+    const files = req.files || req.body
+    // Vercel's default parser may not provide multipart form data; if you use Vercel, enable "bodyParser:false" or use formidable. For simplicity, we assume a base64 upload or use of a compatible parser.
+
+    // Example: if client sends base64 in JSON: {pdfBase64: '...'}
+    const {pdfBase64} = req.body
+    if(!pdfBase64) return res.json({ok:false, error:'No pdfBase64 provided'})
+    const buffer = Buffer.from(pdfBase64, 'base64')
+    const data = await pdf(buffer)
+    const text = data.text
+
+    // Call question generator
+    const genRes = await fetch(`${process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : ''}/api/generate-questions`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({text})
+    })
+    const gen = await genRes.json()
+    if(!gen.ok) return res.json({ok:false, error:'generation failed'})
+    return res.json({ok:true, quiz: gen.quiz})
+  }catch(e){
+    console.error(e)
+    return res.json({ok:false, error: String(e)})
+  }
+}
+```
+
+---
+
+## api/generate-questions.js (Vercel Serverless — calls OpenAI)
+
+```javascript
+const fetch = require('node-fetch')
+
+module.exports = async (req, res) =>{
+  if(req.method !== 'POST') return res.status(405).json({error:'Method not allowed'})
+  const {text} = req.body
+  if(!text) return res.json({ok:false, error:'no text'})
+
+  // Build a prompt to ask OpenAI to return JSON: {title:'', items:[{q:'', choices:['','','',''], answer:0}]}
+  const prompt = `You are an assistant that converts an exam or worksheet text into multiple-choice grammar questions suitable for KET level. Produce JSON with keys: title and items. Each item: q, choices (array of 4), answer (index 0..3). Use simple language.
+
+Input Text:\n${text.slice(0,4000)}`
+
+  const r = await fetch('https://api.openai.com/v1/chat/completions', {
+    method:'POST',
+    headers:{
+      'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
+      'Content-Type':'application/json'
+    },
+    body: JSON.stringify({
+      model: 'gpt-4o-mini', // replace with the model you have access to
+      messages: [{role:'user', content: prompt}],
+      max_tokens: 1200
+    })
+  })
+  const j = await r.json()
+  const reply = j.choices?.[0]?.message?.content || ''
+  // Try to parse JSON from reply
+  try{
+    const start = reply.indexOf('{')
+    const jsonText = reply.slice(start)
+    const parsed = JSON.parse(jsonText)
+    return res.json({ok:true, quiz: parsed})
+  }catch(e){
+    console.error('parse error', e, reply)
+    return res.json({ok:false, error:'OpenAI did not return valid JSON', raw:reply})
+  }
+}
+```
+
+---
+
+## api/submit-result.js
+
+```javascript
+const fetch = require('node-fetch')
+
+module.exports = async (req, res) =>{
+  if(req.method !== 'POST') return res.status(405).json({error:'Method not allowed'})
+  const payload = req.body
+  // Forward to Google Apps Script webhook
+  try{
+    const url = process.env.GAS_WEBHOOK_URL
+    if(!url) return res.status(500).json({error:'GAS_WEBHOOK_URL not set'})
+    const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)})
+    const jr = await r.text()
+    return res.json({ok:true, resp: jr})
+  }catch(e){
+    console.error(e)
+    return res.status(500).json({error:String(e)})
+  }
+}
+```
+
+---
+
+## Final notes
+- This template is intentionally minimal and educational. It shows how the pieces fit: frontend → serverless extract → OpenAI → frontend quiz → submit → Google Sheet.
+- After you deploy, test with a small PDF. If OpenAI returns malformed JSON, you may need to improve the prompt (constrain format strictly).
+- Security: restrict Apps Script webhook or add a verification token to avoid spam.
+
+---
+
+Good luck — the full project is in this document. To continue, copy the files into a GitHub repo and tell me when you want me to: 
+1) help adjust the OpenAI prompt for KET grammar, or 
+2) prepare the exact Google Apps Script file and show how to deploy it step-by-step.
